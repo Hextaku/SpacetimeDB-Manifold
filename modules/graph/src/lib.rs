@@ -1,4 +1,6 @@
-use spacetimedb::{log_stopwatch::LogStopwatch, ProcedureContext, ReducerContext, Table};
+use spacetimedb::{
+    log_stopwatch::LogStopwatch, ProcedureContext, ReducerContext, SpacetimeType, Table, Timestamp,
+};
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
@@ -435,4 +437,78 @@ pub fn shortest_path_hops(
         adj.get(&v).cloned().unwrap_or_default()
     });
     if path.is_empty() { 0 } else { (path.len() - 1) as u64 }
+}
+
+// ---------------------------------------------------------------------------
+// Benchmark wrappers — procedures with tx hold time instrumentation
+// ---------------------------------------------------------------------------
+
+#[derive(SpacetimeType)]
+pub struct BenchProcResult {
+    pub value: u64,
+    pub tx_us: u64,
+}
+
+fn now_us(ctx: &mut ProcedureContext) -> i64 {
+    ctx.sleep_until(Timestamp::UNIX_EPOCH);
+    ctx.timestamp.to_micros_since_unix_epoch()
+}
+
+#[spacetimedb::procedure]
+pub fn bench_opt_neighbor_count(ctx: &mut ProcedureContext, vertex_id: u64) -> BenchProcResult {
+    let before = now_us(ctx);
+    let value = ctx.with_tx(|tx_ctx| {
+        tx_ctx.db.edge().idx_start().filter(&vertex_id).count() as u64
+    });
+    let after = now_us(ctx);
+    BenchProcResult {
+        value,
+        tx_us: (after - before).max(0) as u64,
+    }
+}
+
+#[spacetimedb::procedure]
+pub fn bench_opt_bfs_count(ctx: &mut ProcedureContext, start_id: u64) -> BenchProcResult {
+    let before = now_us(ctx);
+    let adj = ctx.with_tx(|tx_ctx| {
+        let mut adj: HashMap<u64, Vec<u64>> = HashMap::new();
+        for edge in tx_ctx.db.edge().iter() {
+            adj.entry(edge.start_id).or_default().push(edge.end_id);
+        }
+        adj
+    });
+    let after = now_us(ctx);
+    let tx_us = (after - before).max(0) as u64;
+
+    let visited = graph_algo::bfs(start_id, u32::MAX, |v| {
+        adj.get(&v).cloned().unwrap_or_default()
+    });
+    BenchProcResult {
+        value: visited.len() as u64,
+        tx_us,
+    }
+}
+
+#[spacetimedb::procedure]
+pub fn bench_opt_shortest_path_hops(
+    ctx: &mut ProcedureContext,
+    start_id: u64,
+    end_id: u64,
+) -> BenchProcResult {
+    let before = now_us(ctx);
+    let adj = ctx.with_tx(|tx_ctx| {
+        let mut adj: HashMap<u64, Vec<u64>> = HashMap::new();
+        for edge in tx_ctx.db.edge().iter() {
+            adj.entry(edge.start_id).or_default().push(edge.end_id);
+        }
+        adj
+    });
+    let after = now_us(ctx);
+    let tx_us = (after - before).max(0) as u64;
+
+    let path = graph_algo::shortest_path(start_id, end_id, |v| {
+        adj.get(&v).cloned().unwrap_or_default()
+    });
+    let hops = if path.is_empty() { 0 } else { (path.len() - 1) as u64 };
+    BenchProcResult { value: hops, tx_us }
 }

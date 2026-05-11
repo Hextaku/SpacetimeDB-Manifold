@@ -56,6 +56,7 @@ members = [
   "modules/sdk-test-event-table",
   "modules/graph",
   "modules/graph-algo",
+  "modules/graph-bench-xsys",
   "sdks/rust/tests/test-client",
   "sdks/rust/tests/test-counter",
   "sdks/rust/tests/connect_disconnect_client",
